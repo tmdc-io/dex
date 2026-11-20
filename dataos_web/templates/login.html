@@ -1,17 +1,18 @@
 {{ template "header.html" . }}
 
-<div class="theme-panel">
-  <h2 class="theme-heading">Log in to {{ issuer }} </h2>
-  <div>
+<section class="dex-login">
+  <img class="dex-login__logo" src="{{ url .ReqPath logo }}" alt="">
+  <h1 class="dex-login__title">Sign in</h1>
+  <p class="dex-login__lead">Choose how you want to continue to {{ issuer }}.</p>
+  <div class="dex-login__choices">
     {{ range $c := .Connectors }}
-      <div class="theme-form-row">
-        <a href="{{ $c.URL }}" class="dex-btn dex-btn-provider theme-btn-provider">
-          <span class="dex-btn-icon dex-btn-icon--{{ $c.Type }}"></span>
-          <span class="dex-btn-text">Log in with {{ $c.Name }}</span>
-        </a>
-      </div>
+      <a href="{{ $c.URL }}" class="dex-btn dex-btn-provider theme-btn-provider dex-login__choice">
+        <span class="dex-btn-icon dex-btn-icon--{{ $c.Type }}"></span>
+        <span class="dex-login__name">{{ $c.Name }}</span>
+        <span class="dex-login__go" aria-hidden="true"></span>
+      </a>
     {{ end }}
   </div>
-</div>
+</section>
 
 {{ template "footer.html" . }}
