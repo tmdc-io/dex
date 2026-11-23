@@ -3,7 +3,7 @@
 <section class="dex-login">
   <img class="dex-login__logo" src="{{ url .ReqPath logo }}" alt="">
   <h1 class="dex-login__title">Sign in</h1>
-  <p class="dex-login__lead">Choose how you want to continue to {{ issuer }}.</p>
+  <p class="dex-login__lead">Choose how you want to continue to DataOS®.</p>
   <div class="dex-login__choices">
     {{ range $c := .Connectors }}
       <a href="{{ $c.URL }}" class="dex-btn dex-btn-provider theme-btn-provider dex-login__choice">
