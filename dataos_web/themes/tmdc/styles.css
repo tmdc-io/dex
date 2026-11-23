@@ -156,6 +156,8 @@ body:has(.dex-login) .theme-navbar {
 body:has(.dex-login) .dex-container {
   align-items: center;
   display: flex;
+  flex-direction: column;
+  justify-content: center;
   margin: 0 auto;
   max-width: 440px;
   min-height: 100vh;
@@ -252,4 +254,47 @@ body:has(.dex-login) .dex-container {
   height: 8px;
   transform: rotate(45deg);
   width: 8px;
+}
+
+.dex-login-footer {
+  border-top: 1px solid rgba(36, 36, 34, 0.12);
+  color: #5d5a56;
+  font-size: 13px;
+  line-height: 1.5;
+  margin-top: 28px;
+  padding-top: 18px;
+  text-align: center;
+  width: 100%;
+}
+
+.dex-login-footer__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-content: center;
+}
+
+.dex-login-footer__links a {
+  border-radius: 999px;
+  color: #242422;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 6px 12px;
+  text-decoration: none;
+}
+
+.dex-login-footer__links a:hover {
+  background: rgba(255, 255, 255, 0.7);
+  color: #009293;
+}
+
+.dex-login-footer__links a:focus-visible {
+  outline: 2px solid #009293;
+  outline-offset: 2px;
+}
+
+.dex-login-footer__copy {
+  color: #7a756f;
+  font-size: 12px;
+  margin: 10px 0 0;
 }
