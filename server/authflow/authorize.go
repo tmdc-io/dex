@@ -121,9 +121,11 @@ func (h *Handler) handleAuthorization(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A direct connector issuer exists to skip the selection screen, so it never
-	// shows it, even with alwaysShowLoginScreen.
-	if len(connectors) == 1 && (!h.AlwaysShowLogin || h.Connector != "") {
+	// A direct connector issuer or default-connector-only flow exists to skip the
+	// selection screen, so it never shows it, even with alwaysShowLoginScreen.
+	defaultConnID := strings.TrimSpace(h.DefaultConnector)
+	isDefaultOnly := len(connectors) == 1 && defaultConnID != "" && connectors[0].ID == defaultConnID
+	if len(connectors) == 1 && (!h.AlwaysShowLogin || h.Connector != "" || isDefaultOnly) {
 		connURL.Path = h.IssuerURL.AbsPath("/auth", url.PathEscape(connectors[0].ID))
 		http.Redirect(w, r, connURL.String(), http.StatusFound)
 		return
