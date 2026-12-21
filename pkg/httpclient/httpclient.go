@@ -47,6 +47,10 @@ func NewHTTPClient(rootCAs []string, insecureSkipVerify bool) (*http.Client, err
 	}
 
 	return &http.Client{
+		// Bound every upstream call. Without this, an issuer that accepts the
+		// connection but never answers blocks discovery, JWKS, token and userinfo
+		// calls (and anything waiting on them, such as startup) indefinitely.
+		Timeout: 30 * time.Second,
 		Transport: &http.Transport{
 			TLSClientConfig: &tlsConfig,
 			Proxy:           http.ProxyFromEnvironment,
@@ -58,6 +62,7 @@ func NewHTTPClient(rootCAs []string, insecureSkipVerify bool) (*http.Client, err
 			MaxIdleConns:          100,
 			IdleConnTimeout:       90 * time.Second,
 			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 10 * time.Second,
 			ExpectContinueTimeout: 1 * time.Second,
 		},
 	}, nil

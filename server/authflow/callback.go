@@ -11,6 +11,7 @@ import (
 	"github.com/gorilla/mux"
 
 	"github.com/dexidp/dex/connector"
+	conns "github.com/dexidp/dex/server/connectors"
 	"github.com/dexidp/dex/server/tokens"
 	"github.com/dexidp/dex/storage"
 )
@@ -90,6 +91,14 @@ func (h *Handler) handleConnectorCallback(w http.ResponseWriter, r *http.Request
 		h.renderError(r, w, http.StatusInternalServerError, "Requested resource does not exist.")
 		return
 	}
+
+	// Per-connector health signal. A user outside the required groups is an
+	// access decision, not an upstream failure, so it is not counted as an error.
+	loginErr := err
+	if loginErr != nil && errors.As(loginErr, new(*connector.UserNotInRequiredGroupsError)) {
+		loginErr = nil
+	}
+	conns.RecordEvent(authReq.ConnectorID, conns.EventLogin, loginErr)
 
 	if err != nil {
 		h.Logger.ErrorContext(r.Context(), "failed to authenticate", "err", err)

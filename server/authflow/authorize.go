@@ -81,6 +81,20 @@ func (h *Handler) handleAuthorization(w http.ResponseWriter, r *http.Request) {
 		connectors = conns.Filter(connectors, []string{h.Connector})
 	}
 
+	// Optional per-request subset: connector_ids=a,b (comma-separated and/or
+	// repeated) narrows the list further. It runs after the client's
+	// allowedConnectors filter, so it can only narrow, never widen.
+	var requestedIDs []string
+	for _, v := range r.Form["connector_ids"] {
+		for _, id := range strings.Split(v, ",") {
+			if id = strings.TrimSpace(id); id != "" {
+				requestedIDs = append(requestedIDs, id)
+			}
+		}
+	}
+	r.Form.Del("connector_ids")
+	connectors = conns.Filter(connectors, requestedIDs)
+
 	if len(connectors) == 0 {
 		h.renderError(r, w, http.StatusBadRequest, "No connectors available for this client.")
 		return

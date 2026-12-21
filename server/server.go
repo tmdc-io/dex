@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -101,6 +102,10 @@ func newServer(ctx context.Context, c Config) (*Server, error) {
 
 	store := newKeyCacher(c.Storage, rc.now)
 	s := assemble(c, rc, store, connectors.NewCache(store, connectors.Resolver(store, c.Logger, ConnectorsConfig)))
+
+	if c.PrometheusRegistry != nil {
+		connectors.RegisterMetrics(c.PrometheusRegistry)
+	}
 
 	if err := s.openConnectors(ctx, c); err != nil {
 		return nil, err
@@ -216,6 +221,9 @@ func assemble(c Config, rc resolvedConfig, store storage.Storage, conns *connect
 	return s
 }
 
+// openConnectorsConcurrency bounds how many connectors are opened at once at startup.
+const openConnectorsConcurrency = 16
+
 // openConnectors opens every connector in storage into the cache. Nothing is
 // served without at least one, so an empty set is an error; so is a single
 // failure, unless the server is configured to start on a subset.
@@ -231,16 +239,41 @@ func (s *Server) openConnectors(ctx context.Context, c Config) error {
 		return errors.New("server: no connectors specified")
 	}
 
-	var failedCount int
+	// Open in parallel so a slow or unreachable upstream delays only itself
+	// (bounded by the upstream HTTP timeouts) instead of every connector behind
+	// it. Startup time then stays flat as connectors are added.
+	var (
+		wg          sync.WaitGroup
+		mu          sync.Mutex
+		failedCount int
+		firstErr    error
+		sem         = make(chan struct{}, openConnectorsConcurrency)
+	)
 	for _, conn := range storageConnectors {
-		if _, err := s.connectors.Open(conn); err != nil {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(conn storage.Connector) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			_, err := s.connectors.Open(conn)
+			if err == nil {
+				return
+			}
+			mu.Lock()
 			failedCount++
+			if firstErr == nil {
+				firstErr = fmt.Errorf("server: Failed to open connector %s: %v", conn.ID, err)
+			}
+			mu.Unlock()
 			if c.ContinueOnConnectorFailure {
 				s.logger.Error("server: Failed to open connector", "id", conn.ID, "err", err)
-				continue
 			}
-			return fmt.Errorf("server: Failed to open connector %s: %v", conn.ID, err)
-		}
+		}(conn)
+	}
+	wg.Wait()
+
+	if !c.ContinueOnConnectorFailure && firstErr != nil {
+		return firstErr
 	}
 
 	if c.ContinueOnConnectorFailure && failedCount == len(storageConnectors) {

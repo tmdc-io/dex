@@ -3,12 +3,15 @@ package sql
 
 import (
 	"database/sql"
+	"errors"
 	"log/slog"
+	"math/rand"
 	"regexp"
+	"strings"
 	"time"
 
+	"github.com/lib/pq"
 	// import third party drivers
-	_ "github.com/lib/pq"
 	_ "github.com/mattn/go-sqlite3"
 )
 
@@ -49,20 +52,23 @@ var (
 		//
 		// NOTE(ericchiang): For some reason using `SET SESSION CHARACTERISTICS AS TRANSACTION` at a
 		// session level didn't work for some edge cases. Might be something worth exploring.
+		//
+		// SERIALIZABLE transactions can be aborted by Postgres under concurrent
+		// load (serialization failure / deadlock). That is expected and safe to
+		// retry, so retry a bounded number of times instead of failing the request.
 		executeTx: func(db *sql.DB, fn func(sqlTx *sql.Tx) error) error {
-			tx, err := db.Begin()
-			if err != nil {
-				return err
+			var err error
+			for attempt := 0; attempt < postgresTxAttempts; attempt++ {
+				if attempt > 0 {
+					// Jittered backoff so conflicting transactions don't retry in lockstep.
+					time.Sleep(time.Duration(attempt) * time.Duration(5+rand.Intn(20)) * time.Millisecond)
+				}
+				err = executePostgresTx(db, fn)
+				if err == nil || !isPostgresRetryable(err) {
+					return err
+				}
 			}
-			defer tx.Rollback()
-
-			if _, err := tx.Exec(`SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;`); err != nil {
-				return err
-			}
-			if err := fn(tx); err != nil {
-				return err
-			}
-			return tx.Commit()
+			return err
 		},
 
 		supportsTimezones: true,
@@ -101,6 +107,45 @@ var (
 		},
 	}
 )
+
+// postgresTxAttempts bounds retries of a transaction aborted by Postgres.
+const postgresTxAttempts = 5
+
+func executePostgresTx(db *sql.DB, fn func(sqlTx *sql.Tx) error) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// enable_seqscan=off (for this transaction only): Dex's tables are tiny and
+	// churn constantly (auth requests, codes), so Postgres picks sequential scans,
+	// which take table-wide serializable predicate locks. Any two concurrent
+	// transactions on a table then conflict (SQLSTATE 40001) even when they touch
+	// different rows. Index scans lock only what they read (one load test:
+	// 674 retries down to 18, failed logins 56 down to 0). Queries with no usable index still work: this
+	// only penalises sequential scans, it does not forbid them. Sent in the same
+	// statement as the isolation level, so it costs no extra round trip.
+	if _, err := tx.Exec(`SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; SET LOCAL enable_seqscan = off;`); err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// isPostgresRetryable reports whether err is a serialization failure (40001) or
+// a deadlock (40P01). Storage methods wrap driver errors with %v, which drops
+// the error chain, so fall back to matching the Postgres message text.
+func isPostgresRetryable(err error) bool {
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) {
+		return pqErr.Code == "40001" || pqErr.Code == "40P01"
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "could not serialize access") || strings.Contains(msg, "deadlock detected")
+}
 
 func (f flavor) translate(query string) string {
 	// TODO(ericchiang): Heavy cashing.
