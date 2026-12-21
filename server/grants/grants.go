@@ -157,6 +157,7 @@ type Handler struct {
 	Now                 func() time.Time
 	Logger              *slog.Logger
 	PasswordConnector   string
+	DefaultConnector    string
 	RefreshPolicy       *tokens.RefreshStrategy
 	Sessions            *session.Manager
 	SessionsEnabled     bool
@@ -324,7 +325,7 @@ func (h *Handler) resolveConnector(ctx context.Context, connID string, client st
 		return connectors.Connector{}, nil
 	}
 
-	if !connectors.ConnectorAllowed(client.AllowedConnectors, connID) {
+	if !connectors.ConnectorAllowed(connectors.EffectiveAllowed(client.AllowedConnectors, h.DefaultConnector), connID) {
 		h.Logger.WarnContext(ctx, "connector not allowed for client", "client_id", client.ID, "connector_id", connID)
 		return connectors.Connector{}, &oauth2.Error{Type: oauth2.InvalidGrant, Description: "Connector not allowed for this client.", Status: http.StatusBadRequest}
 	}

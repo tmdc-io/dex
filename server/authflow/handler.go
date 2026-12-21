@@ -32,6 +32,7 @@ type Handler struct {
 	Now                    func() time.Time
 	Logger                 *slog.Logger
 	AlwaysShowLogin        bool
+	DefaultConnector       string
 	SupportedResponseTypes map[string]bool
 	PKCE                   PKCEConfig
 	AuthRequestsValidFor   time.Duration

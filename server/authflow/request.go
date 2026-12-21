@@ -232,7 +232,7 @@ func (h *Handler) parseAuthorizationRequest(r *http.Request) (*storage.AuthReque
 		if !validateConnectorID(connectors, connectorID) {
 			return nil, "", newredirectedAuthErr(oauth2.InvalidRequest, "Invalid ConnectorID")
 		}
-		if !conns.ConnectorAllowed(client.AllowedConnectors, connectorID) {
+		if !conns.ConnectorAllowed(conns.EffectiveAllowed(client.AllowedConnectors, h.DefaultConnector), connectorID) {
 			return nil, "", newredirectedAuthErr(oauth2.InvalidRequest, "Connector not allowed for this client")
 		}
 	}

@@ -59,7 +59,7 @@ func (h *Handler) handleConnectorLogin(w http.ResponseWriter, r *http.Request) {
 		h.renderError(r, w, authErr.Status, authErr.Error())
 		return
 	}
-	if !connectors.ConnectorAllowed(client.AllowedConnectors, connID) {
+	if !connectors.ConnectorAllowed(connectors.EffectiveAllowed(client.AllowedConnectors, h.DefaultConnector), connID) {
 		h.Logger.ErrorContext(r.Context(), "connector not allowed for client",
 			"connector_id", connID, "client_id", authReq.ClientID)
 		h.renderError(r, w, http.StatusForbidden, "Connector not allowed for this client.")

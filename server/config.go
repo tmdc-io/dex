@@ -65,6 +65,10 @@ type Config struct {
 	// If enabled, the connectors selection page will always be shown even if there's only one
 	AlwaysShowLoginScreen bool
 
+	// If set, clients with an empty AllowedConnectors list are restricted to this
+	// connector instead of being allowed to use all connectors.
+	DefaultConnector string
+
 	IDTokensValidFor       time.Duration // Defaults to 24 hours
 	AuthRequestsValidFor   time.Duration // Defaults to 24 hours
 	DeviceRequestsValidFor time.Duration // Defaults to 5 minutes

@@ -75,7 +75,7 @@ func (h *Handler) handleAuthorization(w http.ResponseWriter, r *http.Request) {
 		h.renderError(r, w, authErr.Status, authErr.Error())
 		return
 	}
-	connectors = conns.Filter(connectors, client.AllowedConnectors)
+	connectors = conns.Filter(connectors, conns.EffectiveAllowed(client.AllowedConnectors, h.DefaultConnector))
 	// A direct connector issuer offers only its own connector.
 	if h.Connector != "" {
 		connectors = conns.Filter(connectors, []string{h.Connector})
