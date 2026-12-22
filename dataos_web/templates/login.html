@@ -1,18 +1,28 @@
 {{ template "header.html" . }}
 
 <section class="dex-login">
-  <img class="dex-login__logo" src="{{ url .ReqPath logo }}" alt="">
+  <div class="dex-login__brand">
+    <img class="dex-login__logo" src="{{ url .ReqPath logo }}" alt="The Modern Data Company">
+    <span class="dex-login__brand-name"><strong>Data</strong>OS</span>
+  </div>
+  <p class="dex-login__eyebrow">WELCOME</p>
   <h1 class="dex-login__title">Sign in</h1>
-  <p class="dex-login__lead">Choose how you want to continue to DataOS®.</p>
+  <p class="dex-login__lead">Choose how you want to continue to DataOS.</p>
   <div class="dex-login__choices">
     {{ range $c := .Connectors }}
       <a href="{{ $c.URL }}" class="dex-btn dex-btn-provider theme-btn-provider dex-login__choice">
-        <span class="dex-btn-icon dex-btn-icon--{{ $c.Type }}"></span>
-        <span class="dex-login__name">{{ $c.Name }}</span>
+        <span class="dex-login__icon-wrap">
+          <span class="dex-btn-icon dex-btn-icon--{{ $c.Type }}"></span>
+        </span>
+        <span class="dex-login__choice-text">
+          <span class="dex-login__name">{{ $c.Name }}</span>
+          <span class="dex-login__sub">{{ if or (eq $c.Type "local") (eq $c.ID "dataos-workos") (eq $c.Name "WorkOS") }}Username and password{{ else }}Single sign-on{{ end }}</span>
+        </span>
         <span class="dex-login__go" aria-hidden="true"></span>
       </a>
     {{ end }}
   </div>
+  <p class="dex-login__note">Continue with the identity provider you select.</p>
 </section>
 
 <footer class="dex-login-footer">
