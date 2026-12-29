@@ -148,6 +148,12 @@ body {
   background-image: url(../static/img/microsoft-icon.svg);
 }
 
+.dex-btn-icon--workos {
+  background-color: #6363F1;
+  background-image: url(../static/img/workos-icon.svg);
+  background-size: contain;
+}
+
 .dex-btn-icon--mockCallback,
 .dex-btn-icon--mockPassword {
   background-color: #6c5ce7;
