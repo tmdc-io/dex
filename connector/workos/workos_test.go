@@ -34,9 +34,12 @@ type fakeWorkOS struct {
 	*httptest.Server
 	signer jose.Signer
 
-	orgID    string // org_id in issued access tokens, omitted when empty
-	clientID string // client_id in issued access tokens
-	nonce    string // nonce in issued ID tokens
+	orgID      string // org_id in issued access tokens, omitted when empty
+	clientID   string // client_id in issued access tokens
+	nonce      string // nonce in issued ID tokens
+	name       string // name in userinfo; empty falls back to given/family name
+	givenName  string
+	familyName string
 
 	failures   []int // statuses returned by the next membership requests
 	retryAfter string
@@ -53,7 +56,7 @@ func newWorkOS(t *testing.T) *fakeWorkOS {
 	require.NoError(t, err)
 
 	mux := http.NewServeMux()
-	f := &fakeWorkOS{Server: httptest.NewServer(mux), signer: signer, orgID: testOrg, clientID: "client"}
+	f := &fakeWorkOS{Server: httptest.NewServer(mux), signer: signer, orgID: testOrg, clientID: "client", name: "Jane"}
 	t.Cleanup(f.Close)
 
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
@@ -72,7 +75,7 @@ func newWorkOS(t *testing.T) *fakeWorkOS {
 		writeJSON(w, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{jwk.Public()}})
 	})
 	mux.HandleFunc("/oauth2/userinfo", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, object{"sub": testUser, "name": "Jane", "email": "Jane@example.com", "email_verified": true})
+		writeJSON(w, object{"sub": testUser, "name": f.name, "given_name": f.givenName, "family_name": f.familyName, "email": "Jane@example.com", "email_verified": true})
 	})
 	mux.HandleFunc("/oauth2/token", func(w http.ResponseWriter, r *http.Request) {
 		resp := object{"access_token": f.accessToken(t), "token_type": "bearer", "refresh_token": "refresh"}
@@ -206,6 +209,17 @@ func TestLoginURL(t *testing.T) {
 	raw, _, err = c.LoginURL(connector.Scopes{}, callback, "state")
 	require.NoError(t, err)
 	require.NotContains(t, raw, "offline_access")
+
+	custom := newWorkOS(t).open(t, func(c *Config) {
+		c.Scopes = []string{"email", "openid", "profile", "email", "offline_access", " "}
+		c.PromptType = "login"
+	})
+	raw, _, err = custom.LoginURL(groupScope, callback, "state")
+	require.NoError(t, err)
+	u, err = url.Parse(raw)
+	require.NoError(t, err)
+	require.Equal(t, "openid email profile offline_access", u.Query().Get("scope"))
+	require.Equal(t, "login", u.Query().Get("prompt"))
 }
 
 func TestLoginAndRefresh(t *testing.T) {
@@ -226,12 +240,50 @@ func TestLoginAndRefresh(t *testing.T) {
 	require.Equal(t, []string{"group_1", "group_2"}, refreshed.Groups)
 }
 
+func TestNameFallback(t *testing.T) {
+	tests := []struct {
+		name, givenName, familyName, want string
+	}{
+		{name: "Jane Doe", givenName: "Jane", familyName: "Doe", want: "Jane Doe"},
+		{givenName: "Jane", familyName: "Doe", want: "Jane Doe"},
+		{givenName: "Jane", want: "Jane"},
+		{familyName: "Doe", want: "Doe"},
+		{want: ""},
+	}
+	for _, tc := range tests {
+		f := newWorkOS(t)
+		f.name, f.givenName, f.familyName = tc.name, tc.givenName, tc.familyName
+		identity, err := f.login(t, f.open(t, nil), groupScope)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, identity.Username)
+		require.Empty(t, identity.PreferredUsername)
+	}
+}
+
 func TestGroups(t *testing.T) {
 	f := newWorkOS(t)
 
-	identity, err := f.login(t, f.open(t, func(c *Config) { c.Groups = []string{"group_2", "group_3"} }), groupScope)
+	// Without useGroupsAsWhitelist, login requires membership in Groups and returns all user groups.
+	identity, err := f.login(t, f.open(t, func(c *Config) {
+		c.Groups = []string{"group_2", "group_3"}
+	}), groupScope)
+	require.NoError(t, err)
+	require.Equal(t, []string{"group_1", "group_2"}, identity.Groups)
+
+	// With useGroupsAsWhitelist, only the matching groups are returned.
+	identity, err = f.login(t, f.open(t, func(c *Config) {
+		c.Groups = []string{"group_2", "group_3"}
+		c.UseGroupsAsWhitelist = true
+	}), groupScope)
 	require.NoError(t, err)
 	require.Equal(t, []string{"group_2"}, identity.Groups)
+
+	// With useGroupsAsWhitelist and no configured Groups, all user groups are still returned.
+	identity, err = f.login(t, f.open(t, func(c *Config) {
+		c.UseGroupsAsWhitelist = true
+	}), groupScope)
+	require.NoError(t, err)
+	require.Equal(t, []string{"group_1", "group_2"}, identity.Groups)
 
 	_, err = f.login(t, f.open(t, func(c *Config) { c.Groups = []string{"group_3"} }), groupScope)
 	var groupsErr *connector.UserNotInRequiredGroupsError
@@ -304,6 +356,28 @@ func TestTokenIdentityRejectsOtherClients(t *testing.T) {
 	f.clientID = "client_other"
 	_, err := f.open(t, nil).TokenIdentity(context.Background(), tokenTypeAccessToken, f.accessToken(t))
 	require.ErrorContains(t, err, "different client")
+}
+
+func TestTokenIdentityRejectsAgentTokens(t *testing.T) {
+	f := newWorkOS(t)
+	agentToken := f.sign(t, object{"aud": "environment", "client_id": f.clientID, "sub": testUser, "sub_profile": "ai_agent"})
+	_, err := f.open(t, nil).TokenIdentity(context.Background(), tokenTypeAccessToken, agentToken)
+	require.ErrorContains(t, err, "agent access tokens are not accepted")
+}
+
+func TestCallbackErrors(t *testing.T) {
+	f := newWorkOS(t)
+	c := f.open(t, nil)
+	_, connData, err := c.LoginURL(groupScope, callback, "state")
+	require.NoError(t, err)
+
+	errReq := httptest.NewRequest(http.MethodGet, callback+"?iss="+url.QueryEscape(f.URL)+"&error=access_denied&error_description=cancelled", nil)
+	_, err = c.HandleCallback(groupScope, connData, errReq)
+	require.ErrorContains(t, err, "access_denied: cancelled")
+
+	noCodeReq := httptest.NewRequest(http.MethodGet, callback+"?iss="+url.QueryEscape(f.URL), nil)
+	_, err = c.HandleCallback(groupScope, connData, noCodeReq)
+	require.ErrorContains(t, err, "missing authorization code")
 }
 
 func TestAPIRetries(t *testing.T) {

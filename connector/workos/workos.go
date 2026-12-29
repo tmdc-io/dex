@@ -54,10 +54,16 @@ type Config struct {
 	APIKey string `json:"apiKey"`
 
 	// Groups is a list of WorkOS group IDs (group_...). When set, only members
-	// of at least one of them can log in, and only the matching groups are
-	// returned. It behaves like allowedGroups in the oidc connector. When
-	// empty, all of the user's groups are returned.
-	Groups []string `json:"groups"`
+	// of at least one of them can log in. When UseGroupsAsWhitelist is true,
+	// only the matching groups are returned; otherwise all of the user's groups
+	// are returned.
+	Groups               []string `json:"groups"`
+	UseGroupsAsWhitelist bool     `json:"useGroupsAsWhitelist"`
+
+	// Scopes defaults to "profile" and "email". "openid" is always included,
+	// and "offline_access" is added automatically when the client requests a
+	// refresh token.
+	Scopes []string `json:"scopes"`
 
 	PromptType string `json:"promptType"`
 
@@ -69,20 +75,22 @@ type Config struct {
 }
 
 type workosConnector struct {
-	provider            *oidc.Provider
-	issuer              string
-	requireIss          bool
-	idTokenVerifier     *oidc.IDTokenVerifier
-	accessTokenVerifier *oidc.IDTokenVerifier
-	httpClient          *http.Client
-	logger              *slog.Logger
-	clientID            string
-	clientSecret        string
-	redirectURI         string
-	apiKey              string
-	apiURL              string
-	groups              []string
-	promptType          string
+	provider             *oidc.Provider
+	issuer               string
+	requireIss           bool
+	idTokenVerifier      *oidc.IDTokenVerifier
+	accessTokenVerifier  *oidc.IDTokenVerifier
+	httpClient           *http.Client
+	logger               *slog.Logger
+	clientID             string
+	clientSecret         string
+	redirectURI          string
+	apiKey               string
+	apiURL               string
+	groups               []string
+	useGroupsAsWhitelist bool
+	scopes               []string
+	promptType           string
 }
 
 var (
@@ -166,23 +174,59 @@ func (c *Config) Open(id string, logger *slog.Logger) (connector.Connector, erro
 		idTokenVerifier: provider.Verifier(&oidc.Config{ClientID: c.ClientID}),
 		// The audience of an access token is the WorkOS environment, not this
 		// client. Signature, issuer and expiry are still verified.
-		accessTokenVerifier: provider.Verifier(&oidc.Config{SkipClientIDCheck: true}),
-		httpClient:          httpClient,
-		logger:              logger.With(slog.Group("connector", "type", "workos", "id", id)),
-		clientID:            c.ClientID,
-		clientSecret:        c.ClientSecret,
-		redirectURI:         c.RedirectURI,
-		apiKey:              c.APIKey,
-		apiURL:              apiURL,
-		groups:              c.Groups,
-		promptType:          c.PromptType,
+		accessTokenVerifier:  provider.Verifier(&oidc.Config{SkipClientIDCheck: true}),
+		httpClient:           httpClient,
+		logger:               logger.With(slog.Group("connector", "type", "workos", "id", id)),
+		clientID:             c.ClientID,
+		clientSecret:         c.ClientSecret,
+		redirectURI:          c.RedirectURI,
+		apiKey:               c.APIKey,
+		apiURL:               apiURL,
+		groups:               c.Groups,
+		useGroupsAsWhitelist: c.UseGroupsAsWhitelist,
+		scopes:               normalizeScopes(c.Scopes),
+		promptType:           c.PromptType,
 	}, nil
 }
 
+// normalizeScopes ensures "openid" is always first, defaults to "profile" and
+// "email" when no scopes are configured, and removes empty or duplicate values.
+func normalizeScopes(configured []string) []string {
+	raw := configured
+	if len(raw) == 0 {
+		raw = []string{"profile", "email"}
+	}
+	scopes := make([]string, 0, len(raw)+1)
+	seen := map[string]struct{}{oidc.ScopeOpenID: {}}
+	scopes = append(scopes, oidc.ScopeOpenID)
+	for _, s := range raw {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		scopes = append(scopes, s)
+	}
+	return scopes
+}
+
 func (c *workosConnector) oauth2Config(s connector.Scopes) *oauth2.Config {
-	scopes := []string{oidc.ScopeOpenID, "profile", "email"}
+	scopes := make([]string, 0, len(c.scopes)+1)
+	scopes = append(scopes, c.scopes...)
 	if s.OfflineAccess {
-		scopes = append(scopes, oidc.ScopeOfflineAccess)
+		hasOffline := false
+		for _, sc := range scopes {
+			if sc == oidc.ScopeOfflineAccess {
+				hasOffline = true
+				break
+			}
+		}
+		if !hasOffline {
+			scopes = append(scopes, oidc.ScopeOfflineAccess)
+		}
 	}
 	return &oauth2.Config{
 		ClientID:     c.clientID,
@@ -221,6 +265,10 @@ func (c *workosConnector) HandleCallback(s connector.Scopes, connData []byte, r 
 	if errType := q.Get("error"); errType != "" {
 		return connector.Identity{}, fmt.Errorf("workos: %s: %s", errType, q.Get("error_description"))
 	}
+	code := q.Get("code")
+	if code == "" {
+		return connector.Identity{}, errors.New("workos: missing authorization code")
+	}
 
 	var data loginData
 	if err := json.Unmarshal(connData, &data); err != nil || data.CodeVerifier == "" || data.Nonce == "" {
@@ -228,7 +276,7 @@ func (c *workosConnector) HandleCallback(s connector.Scopes, connData []byte, r 
 	}
 
 	ctx := oidc.ClientContext(r.Context(), c.httpClient)
-	token, err := c.oauth2Config(s).Exchange(ctx, q.Get("code"), oauth2.VerifierOption(data.CodeVerifier))
+	token, err := c.oauth2Config(s).Exchange(ctx, code, oauth2.VerifierOption(data.CodeVerifier))
 	if err != nil {
 		return connector.Identity{}, fmt.Errorf("workos: failed to get token: %v", err)
 	}
@@ -344,7 +392,9 @@ func (c *workosConnector) identity(ctx context.Context, token *oauth2.Token, gro
 		return connector.Identity{}, errors.New("workos: userinfo and access token belong to different users")
 	}
 	var profile struct {
-		Name string `json:"name"`
+		Name       string `json:"name"`
+		GivenName  string `json:"given_name"`
+		FamilyName string `json:"family_name"`
 	}
 	if err := userInfo.Claims(&profile); err != nil {
 		return connector.Identity{}, fmt.Errorf("workos: failed to decode userinfo: %v", err)
@@ -353,14 +403,20 @@ func (c *workosConnector) identity(ctx context.Context, token *oauth2.Token, gro
 		return connector.Identity{}, errors.New("workos: missing email claim")
 	}
 
+	// identity.Username is issued as the "name" claim. WorkOS only sends it
+	// when the user has a name on their profile, so fall back to the given and
+	// family names.
+	name := strings.TrimSpace(profile.Name)
+	if name == "" {
+		name = strings.TrimSpace(strings.Join(
+			[]string{strings.TrimSpace(profile.GivenName), strings.TrimSpace(profile.FamilyName)}, " "))
+	}
+
 	identity := connector.Identity{
 		UserID:        userInfo.Subject,
-		Username:      profile.Name,
+		Username:      name,
 		Email:         userInfo.Email,
 		EmailVerified: userInfo.EmailVerified,
-	}
-	if identity.Username == "" {
-		identity.Username = identity.Email
 	}
 
 	if groupScope || len(c.groups) > 0 {
@@ -391,14 +447,14 @@ func (c *workosConnector) getGroups(ctx context.Context, userID, orgID string) (
 		}
 	}
 
-	if len(c.groups) == 0 {
-		return userGroups, nil
-	}
 	matching := groups_pkg.Filter(userGroups, c.groups)
-	if len(matching) == 0 {
+	if len(c.groups) > 0 && len(matching) == 0 {
 		return nil, &connector.UserNotInRequiredGroupsError{UserID: userID, Groups: c.groups}
 	}
-	return matching, nil
+	if c.useGroupsAsWhitelist && len(c.groups) > 0 {
+		return matching, nil
+	}
+	return userGroups, nil
 }
 
 type membership struct {
