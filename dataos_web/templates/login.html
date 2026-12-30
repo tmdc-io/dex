@@ -16,7 +16,7 @@
         </span>
         <span class="dex-login__choice-text">
           <span class="dex-login__name">{{ $c.Name }}</span>
-          <span class="dex-login__sub">{{ if or (eq $c.Type "local") (eq $c.Type "workos") (eq $c.ID "dataos-workos") (eq $c.Name "WorkOS") }}Username and password{{ else }}Single sign-on{{ end }}</span>
+          <span class="dex-login__sub">{{ if eq $c.Type "local" }}Username and password{{ else if eq $c.Type "workos" }}Sign in with email{{ else }}Single sign-on{{ end }}</span>
         </span>
         <span class="dex-login__go" aria-hidden="true"></span>
       </a>
